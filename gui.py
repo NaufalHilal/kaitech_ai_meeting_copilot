@@ -504,12 +504,16 @@ class App(QWidget):
         self.tabs.addTab(self._build_settings_tab(), "Settings")
         self.tabs.addTab(self._build_profile_tab(), "Profile")
         
+        # Sembunyikan tab Profile dari deretan tab utama agar tidak double
+        profile_tab_index = self.tabs.count() - 1
+        self.tabs.tabBar().setTabVisible(profile_tab_index, False)
+        
         # Pojok kanan (Profile icon)
         from PyQt5.QtWidgets import QToolButton
         profile_btn = QToolButton()
         profile_btn.setText("👤 Profile")
         profile_btn.setToolTip("Go to Profile")
-        profile_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(self.tabs.count() - 1))
+        profile_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(profile_tab_index))
         self.tabs.setCornerWidget(profile_btn, Qt.TopRightCorner)
 
         layout.addWidget(self.tabs)
