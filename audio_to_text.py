@@ -25,8 +25,11 @@ from gui import bridge
 
 logger = logging.getLogger(__name__)
 
-DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+try:
+    from keys import DEEPGRAM_API_KEY, OPENAI_API_KEY
+except ImportError:
+    DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
+    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
 openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
