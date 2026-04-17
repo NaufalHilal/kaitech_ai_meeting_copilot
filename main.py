@@ -56,6 +56,7 @@ def main():
     window.load_behavior_for_scope("session")
     app.aboutToQuit.connect(_shutdown_runtime)
     window.showMaximized()
+    window.fetch_user_profile()
     sys.exit(app.exec_())
 
 
