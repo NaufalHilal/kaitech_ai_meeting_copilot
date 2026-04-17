@@ -35,6 +35,7 @@ def main():
 
     window = App()
     window.access_token = getattr(login, "access_token", None)
+    window.refresh_token = getattr(login, "refresh_token", None)
     window.user_data = getattr(login, "user_data", None)
     window.assist_callback = request_assist_state
     window.assist_input_callback = request_assist_input_device
