@@ -475,6 +475,26 @@ class App(QWidget):
         QMessageBox.information(self, "Logout", "Logout berhasil. Aplikasi akan ditutup.")
         self.close()
 
+    def _build_profile_tab(self):
+        tab = QWidget()
+        tab_layout = QVBoxLayout(tab)
+        
+        account_section = QGroupBox("Account Information")
+        account_layout = QVBoxLayout(account_section)
+        
+        self.user_info_label = QLabel("Loading profile...")
+        account_layout.addWidget(self.user_info_label)
+        
+        logout_btn = QPushButton("Logout")
+        logout_btn.setMaximumWidth(200) # Max width 200px
+        logout_btn.setStyleSheet("background-color: #ff4d4d; color: white; font-weight: bold;")
+        logout_btn.clicked.connect(self.handle_logout)
+        account_layout.addWidget(logout_btn)
+        
+        tab_layout.addWidget(account_section)
+        tab_layout.addStretch()
+        return tab
+
     def build_ui(self):
         layout = QVBoxLayout()
         self.tabs = QTabWidget()
@@ -482,6 +502,16 @@ class App(QWidget):
         self.tabs.addTab(self._build_mom_tab(), "MOM")
         self.tabs.addTab(self._build_summary_tab(), "Summary")
         self.tabs.addTab(self._build_settings_tab(), "Settings")
+        self.tabs.addTab(self._build_profile_tab(), "Profile")
+        
+        # Pojok kanan (Profile icon)
+        from PyQt5.QtWidgets import QToolButton
+        profile_btn = QToolButton()
+        profile_btn.setText("👤 Profile")
+        profile_btn.setToolTip("Go to Profile")
+        profile_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(self.tabs.count() - 1))
+        self.tabs.setCornerWidget(profile_btn, Qt.TopRightCorner)
+
         layout.addWidget(self.tabs)
         self.setLayout(layout)
 
@@ -528,20 +558,6 @@ class App(QWidget):
     def _build_settings_tab(self):
         tab = QWidget()
         tab_layout = QVBoxLayout(tab)
-
-        # Account Section
-        account_section = QGroupBox("Account Information")
-        account_layout = QVBoxLayout(account_section)
-        
-        self.user_info_label = QLabel("Loading profile...")
-        account_layout.addWidget(self.user_info_label)
-        
-        logout_btn = QPushButton("Logout")
-        logout_btn.setStyleSheet("background-color: #ff4d4d; color: white; font-weight: bold;")
-        logout_btn.clicked.connect(self.handle_logout)
-        account_layout.addWidget(logout_btn)
-        
-        tab_layout.addWidget(account_section)
 
         top_layout = QHBoxLayout()
         top_layout.addWidget(QLabel("Theme:"))
