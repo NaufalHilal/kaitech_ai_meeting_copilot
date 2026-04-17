@@ -1336,15 +1336,15 @@ def compose_summary_document(
     clean_notes = (notes_markdown or "").strip() or "- Belum ada ringkasan."
     display_location = location if location.strip() else "[Sisipkan Lokasi]"
     lines = [
-        "Informasi Rapat",
-        f"Tanggal: {date_text}",
-        f"Lokasi: {display_location}",
-        f"Peserta: {participants_text}",
+        "### Informasi Rapat",
+        f"**Tanggal:** {date_text}",
+        f"**Lokasi:** {display_location}",
+        f"**Peserta:** {participants_text}",
         "",
-        "Catatan Rapat",
+        "### Catatan Rapat",
         clean_notes,
     ]
-    return "\n".join(lines).strip() + "\n"
+    return "\n\n".join(lines).strip() + "\n"
 
 
 async def _openai_generate_summary_notes(transcript_text: str) -> str:
@@ -1730,7 +1730,7 @@ async def _handle_final_text(final_text):
         asyncio.create_task(generate_ai_suggestion(final_text))
 
 
-def _apply_noise_gate(data: bytes, threshold: int = 500) -> bytes:
+def _apply_noise_gate(data: bytes, threshold: int = 300) -> bytes:
     """Zero out very quiet audio to prevent AI hallucinations during silence."""
     try:
         rms = audioop.rms(data, 2)
