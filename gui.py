@@ -495,7 +495,7 @@ class App(QWidget):
         payload = {
             "title": file_path.name,
             "offlineClientId": file_path.stem,
-            "providedSummary": json.dumps({"summary": provided_summary}) if provided_summary else ""
+            "providedSummary": provided_summary
         }
         
         try:
@@ -509,7 +509,8 @@ class App(QWidget):
                 files = {"file": (file_path.name, f, "audio/wav")}
                 response = requests.post(url, headers=headers, data=payload, files=files, timeout=30)
                 
-            if response.status_code == 200:
+            # Accept both 200 and 201 as successful upload
+            if response.status_code in [200, 201]:
                 data = response.json()
                 job_id = data.get("id")
                 QMessageBox.information(self, "Upload", f"Upload berhasil. ID: {job_id}. Memulai polling status...")
