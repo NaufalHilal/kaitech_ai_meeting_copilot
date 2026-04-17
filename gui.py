@@ -432,6 +432,49 @@ class App(QWidget):
         except Exception as e:
             print(f"Error during token refresh: {str(e)}")
 
+    def fetch_user_profile(self):
+        if not hasattr(self, "access_token") or not self.access_token:
+            return
+
+        import requests
+        url = "https://apicore.kaitech-dev.my.id/api/v1/desktop/v1/auth/me"
+        headers = {"Authorization": f"Bearer {self.access_token}"}
+        
+        try:
+            response = requests.get(url, headers=headers, timeout=10)
+            if response.status_code == 200:
+                data = response.json()
+                name = data.get("name", "Unknown")
+                email = data.get("email", "-")
+                if hasattr(self, "user_info_label"):
+                    self.user_info_label.setText(f"Name: {name}\nEmail: {email}")
+        except Exception as e:
+            print(f"Error fetching profile: {e}")
+
+    def handle_logout(self):
+        confirm = QMessageBox.question(self, "Logout", "Apakah Anda yakin ingin logout?", 
+                                     QMessageBox.Yes | QMessageBox.No)
+        if confirm != QMessageBox.Yes:
+            return
+
+        import requests
+        url = "https://apicore.kaitech-dev.my.id/api/v1/desktop/v1/auth/logout"
+        headers = {"Authorization": f"Bearer {self.access_token}"}
+        
+        try:
+            # Tetap logout di lokal meskipun API gagal (best effort)
+            requests.post(url, headers=headers, timeout=10)
+        except:
+            pass
+
+        if hasattr(self, 'refresh_timer'):
+            self.refresh_timer.stop()
+        
+        self.access_token = None
+        self.refresh_token = None
+        QMessageBox.information(self, "Logout", "Logout berhasil. Aplikasi akan ditutup.")
+        self.close()
+
     def build_ui(self):
         layout = QVBoxLayout()
         self.tabs = QTabWidget()
@@ -485,6 +528,20 @@ class App(QWidget):
     def _build_settings_tab(self):
         tab = QWidget()
         tab_layout = QVBoxLayout(tab)
+
+        # Account Section
+        account_section = QGroupBox("Account Information")
+        account_layout = QVBoxLayout(account_section)
+        
+        self.user_info_label = QLabel("Loading profile...")
+        account_layout.addWidget(self.user_info_label)
+        
+        logout_btn = QPushButton("Logout")
+        logout_btn.setStyleSheet("background-color: #ff4d4d; color: white; font-weight: bold;")
+        logout_btn.clicked.connect(self.handle_logout)
+        account_layout.addWidget(logout_btn)
+        
+        tab_layout.addWidget(account_section)
 
         top_layout = QHBoxLayout()
         top_layout.addWidget(QLabel("Theme:"))
