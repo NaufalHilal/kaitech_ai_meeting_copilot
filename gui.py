@@ -68,9 +68,9 @@ class LoginDialog(QDialog):
         layout.addWidget(title)
 
         form_layout = QFormLayout()
-        self.username_edit = QLineEdit()
-        self.username_edit.setPlaceholderText("Username")
-        form_layout.addRow("Username:", self.username_edit)
+        self.email_edit = QLineEdit()
+        self.email_edit.setPlaceholderText("Email")
+        form_layout.addRow("Email:", self.email_edit)
 
         self.password_edit = QLineEdit()
         self.password_edit.setPlaceholderText("Password")
@@ -88,16 +88,39 @@ class LoginDialog(QDialog):
         layout.addWidget(self.login_btn)
 
     def handle_login(self):
-        username = self.username_edit.text().strip()
+        import requests
+        email = self.email_edit.text().strip()
         password = self.password_edit.text().strip()
 
-        # Mock authentication (bisa diganti database nanti)
-        if username == "admin" and password == "admin123":
-            self.accept()
-        elif not username or not password:
-            self.error_label.setText("Username dan Password wajib diisi.")
-        else:
-            self.error_label.setText("Kredensial salah. Gunakan admin/admin123")
+        if not email or not password:
+            self.error_label.setText("Email dan Password wajib diisi.")
+            return
+
+        self.login_btn.setEnabled(False)
+        self.login_btn.setText("Logging in...")
+        QApplication.processEvents()
+
+        try:
+            url = "https://apicore.kaitech-dev.my.id/api/v1/desktop/v1/auth/login"
+            payload = {"email": email, "password": password}
+            response = requests.post(url, json=payload, timeout=10)
+            
+            if response.status_code == 200:
+                data = response.json()
+                self.access_token = data.get("accessToken")
+                self.user_data = data.get("user")
+                self.accept()
+            else:
+                try:
+                    error_msg = response.json().get("message", "Login gagal. Cek kembali kredensial Anda.")
+                except:
+                    error_msg = f"Error: {response.status_code}"
+                self.error_label.setText(error_msg)
+        except Exception as e:
+            self.error_label.setText(f"Koneksi gagal: {str(e)}")
+        finally:
+            self.login_btn.setEnabled(True)
+            self.login_btn.setText("Login")
 
 
 class PreMeetingFormDialog(QDialog):
