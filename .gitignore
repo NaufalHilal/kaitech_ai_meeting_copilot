@@ -3,3 +3,6 @@ recordings/
 *.wav
 *.mp3
 .env
+mom/
+summaries/
+transcripts/

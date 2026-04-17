@@ -761,7 +761,11 @@ class App(QWidget):
         )
         self.speaker_aliases_edit.setFixedHeight(80)
         panel_layout.addWidget(self.speaker_aliases_edit)
-        self.speaker_aliases_section = self.speaker_aliases_edit
+
+        panel_layout.addWidget(QLabel("Deepgram Keywords (booster, pisahkan dengan koma)"))
+        self.deepgram_keywords_edit = QLineEdit()
+        self.deepgram_keywords_edit.setPlaceholderText("Contoh: ai:1,developer:1,naufal:1,deepgram:1")
+        panel_layout.addWidget(self.deepgram_keywords_edit)
 
         # Meeting Context button is now in top settings tab
 
@@ -915,7 +919,8 @@ class App(QWidget):
             "deepgram": {
                 "speaker_aliases": parse_speaker_aliases(
                     self.speaker_aliases_edit.toPlainText()
-                )
+                ),
+                "keywords": self.deepgram_keywords_edit.text().strip()
             },
         }
 
@@ -927,6 +932,7 @@ class App(QWidget):
         self.speaker_aliases_edit.setPlainText(
             format_speaker_aliases(deepgram_cfg.get("speaker_aliases", {}))
         )
+        self.deepgram_keywords_edit.setText(deepgram_cfg.get("keywords", ""))
 
     def load_behavior_for_scope(self, scope=None):
         if not self.behavior_load_callback:

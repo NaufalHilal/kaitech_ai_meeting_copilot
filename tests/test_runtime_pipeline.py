@@ -88,6 +88,48 @@ def test_extract_deepgram_transcript_returns_empty_when_no_alternatives():
     assert _extract_deepgram_transcript(Result()) == ""
 
 
+def test_extract_deepgram_transcript_colors_low_confidence():
+    class WordHigh:
+        word = "High"
+        confidence = 0.9
+
+    class WordLow:
+        word = "Low"
+        confidence = 0.3
+
+    class Alternative:
+        transcript = "High Low"
+        words = [WordHigh(), WordLow()]
+
+    class Channel:
+        alternatives = [Alternative()]
+
+    class Result:
+        channel = Channel()
+
+    out = _extract_deepgram_transcript(Result())
+    assert "High" in out
+    assert '<span style="color: red;">Low</span>' in out
+
+
+def test_extract_deepgram_transcript_uses_punctuated_word():
+    class Word:
+        punctuated_word = "Hello,"
+        word = "hello"
+        confidence = 0.9
+
+    class Alternative:
+        words = [Word()]
+
+    class Channel:
+        alternatives = [Alternative()]
+
+    class Result:
+        channel = Channel()
+
+    assert _extract_deepgram_transcript(Result()) == "Hello,"
+
+
 def test_extract_deepgram_speaker_id_from_first_word():
     class Word:
         speaker = 1

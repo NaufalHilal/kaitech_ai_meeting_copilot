@@ -1,4 +1,5 @@
 import asyncio
+import audioop
 import copy
 import json
 import logging
@@ -25,7 +26,7 @@ from gui import bridge
 logger = logging.getLogger(__name__)
 
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "sk-proj-")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
 openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
@@ -81,6 +82,7 @@ DEFAULT_CONFIG = {
         },
         "deepgram": {
             "speaker_aliases": {},
+            "keywords": "",
         },
     }
 }
@@ -138,6 +140,7 @@ class BehaviorConfigManager:
                 merged["deepgram"]["speaker_aliases"] = {
                     str(k): str(v) for k, v in raw_aliases.items() if str(v).strip()
                 }
+            merged["deepgram"]["keywords"] = str(deepgram_cfg.get("keywords", ""))
         return merged
 
     def _write_config_file(self):
@@ -226,6 +229,10 @@ class DeepgramProvider(BaseProvider):
         self.dg_connection.on(LiveTranscriptionEvents.Transcript, on_message)
         self.dg_connection.on(LiveTranscriptionEvents.Error, on_error)
 
+        deepgram_cfg = behavior_config.get_deepgram("session")
+        raw_keywords = deepgram_cfg.get("keywords", "")
+        keywords_list = [k.strip() for k in raw_keywords.split(",") if k.strip()]
+
         options = LiveOptions(
             model="nova-2",
             language="id",
@@ -234,8 +241,9 @@ class DeepgramProvider(BaseProvider):
             encoding="linear16",
             channels=CHANNELS,
             sample_rate=RATE,
-            endpointing=1000,
+            endpointing=800,
             interim_results=True,
+            keywords=keywords_list if keywords_list else None,
         )
         if not await self.dg_connection.start(options):
             raise RuntimeError("Gagal terhubung ke Deepgram")
@@ -257,7 +265,8 @@ class DeepgramProvider(BaseProvider):
 
                 if result.speech_final:
                     final_text = self.full_sentence.strip()
-                    if final_text and final_text != self.last_sentence and len(final_text) > 5:
+                    clean_for_check = re.sub(r"<[^>]*>", "", final_text)
+                    if clean_for_check and final_text != self.last_sentence and len(clean_for_check) > 5:
                         if self.current_speaker_id is not None:
                             speaker_name = _resolve_deepgram_speaker_name(
                                 self.current_speaker_id
@@ -358,9 +367,11 @@ class AssistTranscriptRecorder:
         self._lines: list[str] = []
 
     def add_line(self, text: str):
-        clean_text = (text or "").strip()
-        if not clean_text:
+        raw_text = (text or "").strip()
+        if not raw_text:
             return
+        # Strip HTML tags for plain text storage
+        clean_text = re.sub(r"<[^>]*>", "", raw_text)
         timestamp = datetime.now().strftime("%H:%M:%S")
         line = f"[{timestamp}] {clean_text}"
         with self._lock:
@@ -494,6 +505,20 @@ def _extract_deepgram_transcript(result) -> str:
     if not alternatives:
         return ""
     first_alt = alternatives[0]
+    
+    # Try to get word-level confidence for coloring
+    words = getattr(first_alt, "words", [])
+    if words:
+        parts = []
+        for w in words:
+            word_text = getattr(w, "punctuated_word", None) or getattr(w, "word", "")
+            confidence = getattr(w, "confidence", 1.0)
+            if confidence < 0.5:
+                parts.append(f'<span style="color: red;">{word_text}</span>')
+            else:
+                parts.append(word_text)
+        return " ".join(parts)
+
     return (getattr(first_alt, "transcript", "") or "").strip()
 
 
@@ -653,6 +678,30 @@ def _pick_input_device_index(devices):
     for i, dev in enumerate(devices):
         name = str(dev.get("name", "")).lower()
         if "cable output" in name:
+            return i
+    return None
+
+
+def _find_secondary_microphone_index(p, primary_index: int | None) -> int | None:
+    """Finds a microphone device that is NOT the primary_index."""
+    # First, check if the default input device is a good candidate and NOT the primary
+    try:
+        default_info = p.get_default_input_device_info()
+        default_index = default_info.get("index")
+        if default_index != primary_index:
+            name = str(default_info.get("name", "")).lower()
+            if ("microphone" in name or "internal mic" in name) and default_info.get("maxInputChannels", 0) > 0:
+                return default_index
+    except Exception:
+        pass
+
+    # Fallback to searching all devices
+    for i in range(p.get_device_count()):
+        if i == primary_index:
+            continue
+        info = p.get_device_info_by_index(i)
+        name = str(info.get("name", "")).lower()
+        if ("microphone" in name or "internal mic" in name) and info.get("maxInputChannels", 0) > 0:
             return i
     return None
 
@@ -1659,11 +1708,34 @@ def should_send_to_openai_assist(
 
 
 async def _handle_final_text(final_text):
+    # Basic repetition filter to catch common STT hallucinations (e.g., "treat treat treat")
+    clean_text = str(final_text or "").strip()
+    words = clean_text.split()
+    if len(words) > 5:
+        # If the same word makes up more than 60% of a long sentence, it's likely a hallucination
+        from collections import Counter
+        counts = Counter(w.lower() for w in words)
+        most_common_word, count = counts.most_common(1)[0]
+        if count / len(words) > 0.6:
+            logger.warning(f"Mixing Debug: Suppressing suspected hallucination: {clean_text[:50]}...")
+            return
+
     canonical_text = _canonicalize_transcript_text(final_text, _current_session_aliases())
     assist_transcript_recorder.add_line(canonical_text or final_text)
     bridge.transcript_signal.emit(final_text)
     if should_send_to_openai_assist(final_text):
         asyncio.create_task(generate_ai_suggestion(final_text))
+
+
+def _apply_noise_gate(data: bytes, threshold: int = 500) -> bytes:
+    """Zero out very quiet audio to prevent AI hallucinations during silence."""
+    try:
+        rms = audioop.rms(data, 2)
+        if rms < threshold:
+            return b"\x00" * len(data)
+    except Exception:
+        pass
+    return data
 
 
 async def _runtime_loop():
@@ -1675,6 +1747,8 @@ async def _runtime_loop():
     p = None
     meeting_stream = None
     assist_stream = None
+    secondary_stream = None
+    secondary_index = None
     pending_mom_tasks: set[asyncio.Task] = set()
 
     def _open_input_stream(device_index: int | None):
@@ -1708,12 +1782,36 @@ async def _runtime_loop():
                 meeting_input_index if assist_use_meeting_input else assist_input_index
             )
 
+            # 1. Detect if mixing is needed (Only when input config might have changed)
+            meeting_is_cable = False
+            primary_dev_name = "Unknown"
+            if meeting_running or assist_running:
+                try:
+                    # Get info for the active primary device
+                    active_idx = meeting_input_index if meeting_running else resolved_assist_input_index
+                    if active_idx is not None:
+                        info = p.get_device_info_by_index(active_idx)
+                    else:
+                        info = p.get_default_input_device_info()
+
+                    primary_dev_name = str(info.get("name", "")).strip()
+                    low_name = primary_dev_name.lower()
+                    # More inclusive cable detection
+                    if any(x in low_name for x in ["cable", "virtual", "vac", "output"]):
+                        # But ignore if it's explicitly a microphone (some virtual mics exist)
+                        if "microphone" not in low_name:
+                            meeting_is_cable = True
+                except Exception as exc:
+                    logger.error(f"Mixing Debug: Error detecting cable: {exc}")
+
             if meeting_running and not meeting_controller.is_recording:
                 openai_cfg = behavior_config.get_openai("session")
                 context = openai_cfg.get("meeting_context", {})
                 company = context.get("company", "") if isinstance(context, dict) else ""
                 topic = context.get("topic", "") if isinstance(context, dict) else ""
                 await meeting_controller.start_meeting(company=company, topic=topic)
+                # Emit device info once at start
+                bridge.meeting_status_signal.emit(f"Meeting: Device is {primary_dev_name}")
 
             if assist_running and not assist_started:
                 openai_cfg = behavior_config.get_openai("session")
@@ -1725,7 +1823,7 @@ async def _runtime_loop():
                 assist_audio_path = assist_audio_recorder.start(Path("."), company=company, topic=topic)
                 assist_started = True
                 bridge.assist_status_signal.emit("Assist: Recording (Offline)")
-                
+
                 # Try to start cloud provider
                 try:
                     assist_provider = DeepgramProvider(_handle_final_text)
@@ -1756,13 +1854,14 @@ async def _runtime_loop():
                     )
                     pending_mom_tasks.add(task)
                     task.add_done_callback(pending_mom_tasks.discard)
-                
+
                 assist_provider = None
                 assist_started = False
                 assist_audio_path = None
                 if not transcript_path:
                     bridge.assist_status_signal.emit("Assist: Idle")
 
+            # 2. Manage primary streams
             if meeting_running and meeting_stream is None:
                 meeting_stream = _open_input_stream(meeting_input_index)
 
@@ -1778,13 +1877,50 @@ async def _runtime_loop():
                 and meeting_running
                 and resolved_assist_input_index == meeting_input_index
             ):
-                assist_stream = meeting_stream
+                if assist_stream is not meeting_stream:
+                    # Cleanup old assist stream if it was separate
+                    if assist_stream:
+                        assist_stream.stop_stream()
+                        assist_stream.close()
+                    assist_stream = meeting_stream
 
+            # 3. Manage secondary stream for mixing
+            if meeting_is_cable and (meeting_stream or assist_stream) and secondary_stream is None:
+                primary_idx = meeting_input_index if meeting_running else resolved_assist_input_index
+                secondary_index = _find_secondary_microphone_index(p, primary_idx)
+                if secondary_index is not None:
+                    try:
+                        secondary_stream = _open_input_stream(secondary_index)
+                        msg = f"Meeting: Mixing Mic({secondary_index}) + Cable"
+                        logger.info(msg)
+                        bridge.meeting_status_signal.emit(msg)
+                    except Exception as exc:
+                        err_msg = f"Meeting: Failed to open Mic ({exc})"
+                        logger.error(err_msg)
+                        bridge.meeting_status_signal.emit(err_msg)
+                        secondary_stream = None
+                else:
+                    warn_msg = "Meeting: No Mic Found for Mixing"
+                    logger.warning(warn_msg)
+                    bridge.meeting_status_signal.emit(warn_msg)
+
+            if not meeting_is_cable and secondary_stream:
+                secondary_stream.stop_stream()
+                secondary_stream.close()
+                secondary_stream = None
+                secondary_index = None
+
+            # 4. Cleanup streams
             if not meeting_running and meeting_stream:
                 if meeting_stream is not assist_stream:
                     meeting_stream.stop_stream()
                     meeting_stream.close()
                 meeting_stream = None
+                if secondary_stream:
+                    secondary_stream.stop_stream()
+                    secondary_stream.close()
+                    secondary_stream = None
+                    secondary_index = None
 
             if not assist_running and assist_stream:
                 if assist_stream is not meeting_stream:
@@ -1792,26 +1928,74 @@ async def _runtime_loop():
                     assist_stream.close()
                 assist_stream = None
 
+            # 5. Data Processing with Mixing
+            # Path A: Meeting and Assist are shared (Most common)
             if meeting_running and assist_running and meeting_stream and assist_stream is meeting_stream:
-                shared_data = await loop.run_in_executor(
-                    None, meeting_stream.read, CHUNK, False
-                )
+                if secondary_stream:
+                    try:
+                        data1, data2 = await asyncio.gather(
+                            loop.run_in_executor(None, meeting_stream.read, CHUNK, False),
+                            loop.run_in_executor(None, secondary_stream.read, CHUNK, False)
+                        )
+                        if len(data1) == len(data2):
+                            shared_data = audioop.add(data1, data2, 2)
+                        else:
+                            shared_data = data1
+                    except Exception:
+                        shared_data = await loop.run_in_executor(None, meeting_stream.read, CHUNK, False)
+                else:
+                    shared_data = await loop.run_in_executor(None, meeting_stream.read, CHUNK, False)
+
+                # Apply noise gate
+                shared_data = _apply_noise_gate(shared_data)
+
                 meeting_controller.ingest_audio_chunk(shared_data)
                 if assist_started:
                     assist_audio_recorder.add_chunk(shared_data)
                     if assist_provider:
                         await assist_provider.send_audio(shared_data)
+
+            # Path B: Independent streams or single mode
             else:
                 if meeting_running and meeting_stream:
-                    meeting_data = await loop.run_in_executor(
-                        None, meeting_stream.read, CHUNK, False
-                    )
+                    if secondary_stream:
+                        try:
+                            data1, data2 = await asyncio.gather(
+                                loop.run_in_executor(None, meeting_stream.read, CHUNK, False),
+                                loop.run_in_executor(None, secondary_stream.read, CHUNK, False)
+                            )
+                            if len(data1) == len(data2):
+                                meeting_data = audioop.add(data1, data2, 2)
+                            else:
+                                meeting_data = data1
+                        except Exception:
+                            meeting_data = await loop.run_in_executor(None, meeting_stream.read, CHUNK, False)
+                    else:
+                        meeting_data = await loop.run_in_executor(None, meeting_stream.read, CHUNK, False)
+
+                    # Apply noise gate
+                    meeting_data = _apply_noise_gate(meeting_data)
                     meeting_controller.ingest_audio_chunk(meeting_data)
 
                 if assist_running and assist_stream and assist_started:
-                    assist_data = await loop.run_in_executor(
-                        None, assist_stream.read, CHUNK, False
-                    )
+                    # Also apply mixing to independent Assist stream if it's a cable
+                    if meeting_is_cable and secondary_stream:
+                        try:
+                            data1, data2 = await asyncio.gather(
+                                loop.run_in_executor(None, assist_stream.read, CHUNK, False),
+                                loop.run_in_executor(None, secondary_stream.read, CHUNK, False)
+                            )
+                            if len(data1) == len(data2):
+                                assist_data = audioop.add(data1, data2, 2)
+                            else:
+                                assist_data = data1
+                        except Exception:
+                            assist_data = await loop.run_in_executor(None, assist_stream.read, CHUNK, False)
+                    else:
+                        assist_data = await loop.run_in_executor(None, assist_stream.read, CHUNK, False)
+
+                    # Apply noise gate
+                    assist_data = _apply_noise_gate(assist_data)
                     assist_audio_recorder.add_chunk(assist_data)
                     if assist_provider:
                         await assist_provider.send_audio(assist_data)
@@ -1870,6 +2054,9 @@ async def _runtime_loop():
         if meeting_stream:
             meeting_stream.stop_stream()
             meeting_stream.close()
+        if secondary_stream:
+            secondary_stream.stop_stream()
+            secondary_stream.close()
         if p:
             p.terminate()
 
