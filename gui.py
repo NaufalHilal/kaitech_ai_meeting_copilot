@@ -475,6 +475,92 @@ class App(QWidget):
         QMessageBox.information(self, "Logout", "Logout berhasil. Aplikasi akan ditutup.")
         self.close()
 
+    def handle_audio_upload(self):
+        if not hasattr(self, "current_audio_path") or not self.current_audio_path:
+            QMessageBox.warning(self, "Upload", "Pilih file audio terlebih dahulu.")
+            return
+
+        import requests
+        import json
+        from pathlib import Path
+
+        file_path = Path(self.current_audio_path)
+        url = "https://apicore.kaitech-dev.my.id/api/v1/desktop/v1/mom/uploads"
+        headers = {"Authorization": f"Bearer {self.access_token}"}
+        
+        # Summary dari tab summary (jika ada)
+        summary_text_widget = getattr(self, "summary", None)
+        provided_summary = summary_text_widget.toPlainText().strip() if summary_text_widget else ""
+        
+        payload = {
+            "title": file_path.name,
+            "offlineClientId": file_path.stem,
+            "providedSummary": json.dumps({"summary": provided_summary}) if provided_summary else ""
+        }
+        
+        try:
+            self.upload_cloud_btn.setEnabled(False)
+            self.upload_cloud_btn.setText("Uploading...")
+            # Ensure UI updates to show "Uploading..."
+            from PyQt5.QtWidgets import QApplication
+            QApplication.processEvents()
+
+            with open(file_path, "rb") as f:
+                files = {"file": (file_path.name, f, "audio/wav")}
+                response = requests.post(url, headers=headers, data=payload, files=files, timeout=30)
+                
+            if response.status_code == 200:
+                data = response.json()
+                job_id = data.get("id")
+                QMessageBox.information(self, "Upload", f"Upload berhasil. ID: {job_id}. Memulai polling status...")
+                self.start_polling_status(job_id)
+            else:
+                self.upload_cloud_btn.setEnabled(True)
+                self.upload_cloud_btn.setText("Upload to Cloud")
+                QMessageBox.critical(self, "Upload Gagal", f"Error: {response.status_code}\n{response.text}")
+        except Exception as e:
+            self.upload_cloud_btn.setEnabled(True)
+            self.upload_cloud_btn.setText("Upload to Cloud")
+            QMessageBox.critical(self, "Upload Gagal", f"Koneksi error: {str(e)}")
+
+    def start_polling_status(self, job_id):
+        from PyQt5.QtCore import QTimer
+        self.polling_timer = QTimer(self)
+        self.polling_timer.timeout.connect(lambda: self.check_upload_status(job_id))
+        self.polling_timer.start(5000) # Cek setiap 5 detik
+        self.upload_cloud_btn.setText("Processing...")
+        self.upload_cloud_btn.setEnabled(False)
+
+    def check_upload_status(self, job_id):
+        import requests
+        url = f"https://apicore.kaitech-dev.my.id/api/v1/desktop/v1/mom/jobs/{job_id}"
+        headers = {"Authorization": f"Bearer {self.access_token}"}
+        
+        try:
+            response = requests.get(url, headers=headers, timeout=10)
+            if response.status_code == 200:
+                data = response.json()
+                status = data.get("status")
+                print(f"Polling job {job_id} - Status: {status}")
+                
+                if status == "COMPLETED":
+                    if hasattr(self, "polling_timer"):
+                        self.polling_timer.stop()
+                    self.upload_cloud_btn.setText("Upload to Cloud")
+                    self.upload_cloud_btn.setEnabled(True)
+                    QMessageBox.information(self, "Status MoM", "Proses transkripsi selesai!")
+                elif status == "FAILED":
+                    if hasattr(self, "polling_timer"):
+                        self.polling_timer.stop()
+                    self.upload_cloud_btn.setText("Upload to Cloud")
+                    self.upload_cloud_btn.setEnabled(True)
+                    error_msg = data.get("errorMessage", "Unknown error")
+                    QMessageBox.critical(self, "Status MoM Gagal", f"Proses gagal: {error_msg}")
+            else:
+                print(f"Polling error: {response.status_code}")
+        except Exception as e:
+            print(f"Polling connection error: {e}")
+
     def _build_profile_tab(self):
         tab = QWidget()
         tab_layout = QVBoxLayout(tab)
@@ -544,9 +630,9 @@ class App(QWidget):
         self.top_save_btn.clicked.connect(self.on_active_tab_save)
         controls_layout.addWidget(self.top_save_btn)
 
-        self.top_pdf_btn = QPushButton(" Upload")
+        self.top_pdf_btn = QPushButton("PDF")
         # self.top_pdf_btn.setIcon(self.style().standardIcon(QStyle.SP_FileIcon))
-        self.top_pdf_btn.setToolTip("Upload")
+        self.top_pdf_btn.setToolTip("PDF")
         self.top_pdf_btn.clicked.connect(self.on_active_tab_save_pdf)
         controls_layout.addWidget(self.top_pdf_btn)
         controls_layout.addStretch()
@@ -674,9 +760,9 @@ class App(QWidget):
         save_btn.clicked.connect(save_handler)
         actions_layout.addWidget(save_btn)
 
-        pdf_btn = QPushButton(" Upload")
+        pdf_btn = QPushButton("PDF")
         # pdf_btn.setIcon(self.style().standardIcon(QStyle.SP_FileIcon))
-        pdf_btn.setToolTip("Upload")
+        pdf_btn.setToolTip("PDF")
         pdf_btn.clicked.connect(pdf_handler)
         actions_layout.addWidget(pdf_btn)
         actions_layout.addStretch()
@@ -703,6 +789,12 @@ class App(QWidget):
         stop_btn.clicked.connect(self.stop_audio_playback)
         stop_btn.setEnabled(False)
         controls_layout.addWidget(stop_btn)
+
+        self.upload_cloud_btn = QPushButton("Upload to Cloud")
+        self.upload_cloud_btn.clicked.connect(self.handle_audio_upload)
+        self.upload_cloud_btn.setEnabled(False) # Aktif saat file di-load
+        controls_layout.addWidget(self.upload_cloud_btn)
+
         controls_layout.addStretch()
         panel_layout.addLayout(controls_layout)
 
@@ -848,6 +940,8 @@ class App(QWidget):
             return
 
         self.current_audio_path = audio_path
+        if hasattr(self, "upload_cloud_btn"):
+            self.upload_cloud_btn.setEnabled(True)
         for control_set in self.audio_control_sets:
             control_set["file_label"].setText(audio_path.name)
             control_set["seek_slider"].setRange(0, 0)
