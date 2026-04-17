@@ -90,7 +90,8 @@ class LoginDialog(QDialog):
     def handle_login(self):
         import requests
         email = self.email_edit.text().strip()
-        password = self.password_edit.text().strip()
+        # Password should NOT be stripped, as spaces can be part of a password
+        password = self.password_edit.text()
 
         if not email or not password:
             self.error_label.setText("Email dan Password wajib diisi.")
@@ -98,23 +99,38 @@ class LoginDialog(QDialog):
 
         self.login_btn.setEnabled(False)
         self.login_btn.setText("Logging in...")
+        # Ensure UI updates to show "Logging in..."
+        from PyQt5.QtWidgets import QApplication
         QApplication.processEvents()
 
         try:
             url = "https://apicore.kaitech-dev.my.id/api/v1/desktop/v1/auth/login"
             payload = {"email": email, "password": password}
-            response = requests.post(url, json=payload, timeout=10)
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            }
             
-            if response.status_code == 200:
+            response = requests.post(url, json=payload, headers=headers, timeout=10)
+            
+            # Debug log (internal)
+            print(f"Login attempt for {email} - Status: {response.status_code}")
+            
+            # Accept both 200 (OK) and 201 (Created) as successful login
+            if response.status_code in [200, 201]:
                 data = response.json()
                 self.access_token = data.get("accessToken")
+                self.refresh_token = data.get("refreshToken")
                 self.user_data = data.get("user")
                 self.accept()
             else:
                 try:
-                    error_msg = response.json().get("message", "Login gagal. Cek kembali kredensial Anda.")
+                    res_json = response.json()
+                    # Ambil pesan error dari API jika ada
+                    error_msg = res_json.get("message", "Email atau password salah.")
                 except:
-                    error_msg = f"Error: {response.status_code}"
+                    error_msg = f"Error Server ({response.status_code}). Silakan coba lagi."
                 self.error_label.setText(error_msg)
         except Exception as e:
             self.error_label.setText(f"Koneksi gagal: {str(e)}")
@@ -381,6 +397,40 @@ class App(QWidget):
         bridge.mom_signal.connect(self.update_mom)
         bridge.summary_signal.connect(self.update_summary)
         bridge.assist_recording_ready_signal.connect(self.on_assist_recording_ready)
+        self.setup_refresh_timer()
+
+    def setup_refresh_timer(self):
+        from PyQt5.QtCore import QTimer
+        self.refresh_timer = QTimer(self)
+        # Refresh setiap 45 menit (45 * 60 * 1000 ms)
+        self.refresh_timer.timeout.connect(self.refresh_access_token)
+        self.refresh_timer.start(45 * 60 * 1000)
+
+    def refresh_access_token(self):
+        if not hasattr(self, "refresh_token") or not self.refresh_token:
+            return
+
+        import requests
+        url = "https://apicore.kaitech-dev.my.id/api/v1/desktop/v1/auth/refresh"
+        payload = {"refreshToken": self.refresh_token}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        }
+        
+        try:
+            response = requests.post(url, json=payload, headers=headers, timeout=10)
+            print(f"Token refresh attempt - Status: {response.status_code}")
+            if response.status_code in [200, 201]:
+                data = response.json()
+                self.access_token = data.get("accessToken")
+                # Jika API mengembalikan refresh token baru, update juga
+                if data.get("refreshToken"):
+                    self.refresh_token = data.get("refreshToken")
+            else:
+                print(f"Failed to refresh token: {response.status_code}")
+        except Exception as e:
+            print(f"Error during token refresh: {str(e)}")
 
     def build_ui(self):
         layout = QVBoxLayout()
